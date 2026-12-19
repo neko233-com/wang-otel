@@ -1,0 +1,74 @@
+// wang-otel — Minimal OpenTelemetry-style metrics/spans and OTLP-ish JSON serializer (no network export).
+
+fn Q(s: string) -> string { return Json.Stringify(Json.FromString(s)); }
+
+fn SortedKeys(m: Map<string, string>) -> List<string> {
+    let keys: List<string> = List.New();
+    let raw = m.Keys();
+    var i: int64 = 0;
+    while (i < raw.Len()) {
+        let k: string = raw.Get(i as int32);
+        var j: int64 = 0;
+        var placed: bool = false;
+        while (j < keys.Len()) {
+            if (k < keys.Get(j as int32)) { keys.Insert(j as int32, k); placed = true; break; }
+            j += 1;
+        }
+        if (!placed) { keys.Push(k); }
+        i += 1;
+    }
+    return keys;
+}
+
+pub fn AttributesJson(attrs: Map<string, string>) -> string {
+    let keys = SortedKeys(attrs);
+    var out: string = "\{";
+    var i: int64 = 0;
+    while (i < keys.Len()) {
+        if (i > 0) { out += ","; }
+        let k: string = keys.Get(i as int32);
+        out += Q(k) + ":\{\"stringValue\":" + Q(attrs.Get(k)) + "\}";
+        i += 1;
+    }
+    out += "\}";
+    return out;
+}
+
+pub fn CounterJson(name: string, unit: string, value: int64, attrs: Map<string, string>) -> string {
+    return "\{\"name\":" + Q(name) + ",\"unit\":" + Q(unit) + ",\"sum\":\{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[\{\"asInt\":" + "{value}" + ",\"attributes\":" + AttributesJson(attrs) + "\}]\}\}";
+}
+
+pub fn GaugeJson(name: string, unit: string, value: float64, attrs: Map<string, string>) -> string {
+    return "\{\"name\":" + Q(name) + ",\"unit\":" + Q(unit) + ",\"gauge\":\{\"dataPoints\":[\{\"asDouble\":" + "{value}" + ",\"attributes\":" + AttributesJson(attrs) + "\}]\}\}";
+}
+
+pub fn HistogramJson(name: string, unit: string, count: int64, sum: float64, attrs: Map<string, string>) -> string {
+    return "\{\"name\":" + Q(name) + ",\"unit\":" + Q(unit) + ",\"histogram\":\{\"aggregationTemporality\":2,\"dataPoints\":[\{\"count\":" + "{count}" + ",\"sum\":" + "{sum}" + ",\"attributes\":" + AttributesJson(attrs) + "\}]\}\}";
+}
+
+pub fn SpanJson(trace_id: string, span_id: string, name: string, start_ns: int64, end_ns: int64, status_code: int64, attrs: Map<string, string>) -> string {
+    var status: string = "STATUS_CODE_OK";
+    if (status_code != 0) { status = "STATUS_CODE_ERROR"; }
+    return "\{\"traceId\":" + Q(trace_id) + ",\"spanId\":" + Q(span_id) + ",\"name\":" + Q(name) + ",\"kind\":1,\"startTimeUnixNano\":" + "{start_ns}" + ",\"endTimeUnixNano\":" + "{end_ns}" + ",\"attributes\":" + AttributesJson(attrs) + ",\"status\":\{\"code\":" + Q(status) + "\}\}";
+}
+
+pub fn ExportJson(service: string, metrics: List<string>, spans: List<string>) -> string {
+    var m: string = "[";
+    var i: int64 = 0;
+    while (i < metrics.Len()) {
+        if (i > 0) { m += ","; }
+        m += metrics.Get(i as int32);
+        i += 1;
+    }
+    m += "]";
+    var s: string = "[";
+    i = 0;
+    while (i < spans.Len()) {
+        if (i > 0) { s += ","; }
+        s += spans.Get(i as int32);
+        i += 1;
+    }
+    s += "]";
+    let res: string = "\{\"attributes\":[\{\"key\":\"service.name\",\"value\":\{\"stringValue\":" + Q(service) + "\}\}]\}";
+    return "\{\"resourceMetrics\":[\{\"resource\":" + res + ",\"scopeMetrics\":[\{\"scope\":\{\"name\":\"wang-otel\"\},\"metrics\":" + m + "\}]\}],\"resourceSpans\":[\{\"resource\":" + res + ",\"scopeSpans\":[\{\"scope\":\{\"name\":\"wang-otel\"\},\"spans\":" + s + "\}]\}]\}";
+}

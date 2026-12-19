@@ -1,0 +1,50 @@
+import "../src/lib.wang" as otel;
+
+@Test
+fn attributes_are_sorted_and_escaped() {
+    let a: Map<string, string> = Map.New();
+    a.Set("z", "last");
+    a.Set("a", "line1\n\"q\"");
+    let text: string = otel.AttributesJson(a);
+    Assert(text.StartsWith(r#"{"a":{"stringValue":"line1\n\"q\""},"z":"#));
+    Assert(text.Contains(r#""z":{"stringValue":"last"}"#));
+}
+
+@Test
+fn counter_json_parses() {
+    let a: Map<string, string> = Map.New();
+    a.Set("host", "mac");
+    let j = Json.Parse(otel.CounterJson("requests", "1", 7, a));
+    Assert(Json.Has(j, "sum"));
+}
+
+@Test
+fn gauge_and_histogram_json_parse() {
+    let a: Map<string, string> = Map.New();
+    let g = Json.Parse(otel.GaugeJson("temp", "Cel", 36.5, a));
+    Assert(Json.Has(g, "gauge"));
+    let h = Json.Parse(otel.HistogramJson("lat", "ms", 3, 4.5, a));
+    Assert(Json.Has(h, "histogram"));
+}
+
+@Test
+fn span_json_marks_error_status() {
+    let a: Map<string, string> = Map.New();
+    let ok = Json.Parse(otel.SpanJson("t1", "s1", "load", 10, 20, 0, a));
+    Assert(Json.AsString(Json.Get(Json.Get(ok, "status"), "code")) == "STATUS_CODE_OK");
+    let err = Json.Parse(otel.SpanJson("t1", "s2", "save", 10, 20, 1, a));
+    Assert(Json.AsString(Json.Get(Json.Get(err, "status"), "code")) == "STATUS_CODE_ERROR");
+}
+
+@Test
+fn export_bundles_metrics_and_spans() {
+    let a: Map<string, string> = Map.New();
+    let metrics: List<string> = List.New();
+    metrics.Push(otel.CounterJson("c", "1", 1, a));
+    let spans: List<string> = List.New();
+    spans.Push(otel.SpanJson("t", "s", "op", 1, 2, 0, a));
+    let j = Json.Parse(otel.ExportJson("game-server", metrics, spans));
+    Assert(Json.Has(j, "resourceMetrics"));
+    Assert(Json.Has(j, "resourceSpans"));
+    Assert(otel.ExportJson("game-server", metrics, spans).Contains("\"service.name\""));
+}
