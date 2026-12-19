@@ -170,3 +170,85 @@ pub fn ExportMetrics(endpoint: string, service: string, metrics: List<string>) -
 pub fn ExportTraces(endpoint: string, service: string, spans: List<string>) -> HttpResult {
     return PostHttp(endpoint, TracesPath(), TracesPayload(service, spans));
 }
+
+// ---- W3C Trace Context (traceparent) ----
+
+pub class TraceContext {
+    Ok: bool;
+    TraceId: string;
+    SpanId: string;
+    Flags: int64;
+    Sampled: bool;
+    Error: string;
+}
+
+fn IsLowerHexBytes(text: string) -> bool {
+    if (text == "") { return false; }
+    var i: int64 = 0;
+    while (i < text.Len()) {
+        let c: string = text.Substr(i as int32, 1);
+        let ok: bool = (c >= "0" && c <= "9") || (c >= "a" && c <= "f");
+        if (!ok) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+fn AllZero(text: string) -> bool {
+    var i: int64 = 0;
+    while (i < text.Len()) {
+        if (text.Substr(i as int32, 1) != "0") { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+
+pub fn ValidTraceId(trace_id: string) -> bool {
+    return trace_id.Len() == 32 && IsLowerHexBytes(trace_id) && !AllZero(trace_id);
+}
+
+pub fn ValidSpanId(span_id: string) -> bool {
+    return span_id.Len() == 16 && IsLowerHexBytes(span_id) && !AllZero(span_id);
+}
+
+pub fn FormatTraceparent(trace_id: string, span_id: string, sampled: bool) -> string {
+    if (!ValidTraceId(trace_id) || !ValidSpanId(span_id)) { return ""; }
+    if (sampled) { return "00-" + trace_id + "-" + span_id + "-01"; }
+    return "00-" + trace_id + "-" + span_id + "-00";
+}
+
+pub fn ParseTraceparent(header: string) -> TraceContext {
+    let parts = header.Trim().Split("-");
+    if (parts.Len() != 4) {
+        return new TraceContext { Ok: false, TraceId: "", SpanId: "", Flags: 0, Sampled: false, Error: "malformed" };
+    }
+    if (parts.Get(0) != "00") {
+        return new TraceContext { Ok: false, TraceId: "", SpanId: "", Flags: 0, Sampled: false, Error: "unsupported_version" };
+    }
+    let trace_id: string = parts.Get(1);
+    let span_id: string = parts.Get(2);
+    let flag_text: string = parts.Get(3);
+    if (trace_id.Len() != 32 || span_id.Len() != 16 || flag_text.Len() != 2) {
+        return new TraceContext { Ok: false, TraceId: "", SpanId: "", Flags: 0, Sampled: false, Error: "malformed" };
+    }
+    if (!IsLowerHexBytes(trace_id) || !IsLowerHexBytes(span_id) || !IsLowerHexBytes(flag_text)) {
+        return new TraceContext { Ok: false, TraceId: "", SpanId: "", Flags: 0, Sampled: false, Error: "invalid_hex" };
+    }
+    if (AllZero(trace_id) || AllZero(span_id)) {
+        return new TraceContext { Ok: false, TraceId: "", SpanId: "", Flags: 0, Sampled: false, Error: "zero_id" };
+    }
+    var flags: int64 = 0;
+    if (flag_text.Substr(0, 1) == "1") { flags += 16; }
+    if (flag_text.Substr(1, 1) == "1") { flags += 1; }
+    return new TraceContext {
+        Ok: true, TraceId: trace_id, SpanId: span_id, Flags: flags,
+        Sampled: (flags % 2) == 1, Error: ""
+    };
+}
+
+// Builds a child traceparent with a new span id under the same trace id.
+pub fn ChildTraceparent(parent: TraceContext, child_span_id: string) -> string {
+    if (!parent.Ok) { return ""; }
+    return FormatTraceparent(parent.TraceId, child_span_id, parent.Sampled);
+}

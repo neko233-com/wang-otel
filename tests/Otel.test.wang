@@ -98,3 +98,24 @@ fn otlp_http_export_uses_real_socket_and_endpoints() {
     Assert(tp.StartsWith(r#"{"resourceSpans":"#));
     Assert(!tp.Contains("resourceMetrics"));
 }
+
+@Test
+fn traceparent_format_parse_and_child() {
+    let trace = "4bf92f3577b34da6a3ce929d0e0e4736";
+    let span = "00f067aa0ba902b7";
+    let header = otel.FormatTraceparent(trace, span, true);
+    AssertEq(header, "00-" + trace + "-" + span + "-01");
+    let ctx = otel.ParseTraceparent(header);
+    Assert(ctx.Ok && ctx.Sampled && ctx.Flags == 1);
+    AssertEq(ctx.TraceId, trace);
+    AssertEq(ctx.SpanId, span);
+    let child = otel.ChildTraceparent(ctx, "b7ad6b7169203331");
+    AssertEq(child, "00-" + trace + "-b7ad6b7169203331-01");
+    AssertEq(otel.FormatTraceparent("00000000000000000000000000000000", span, true), "");
+    AssertEq(otel.FormatTraceparent(trace, "0000000000000000", true), "");
+    Assert(otel.ParseTraceparent("00-00000000000000000000000000000000-" + span + "-01").Error == "zero_id");
+    Assert(otel.ParseTraceparent("01-" + trace + "-" + span + "-01").Error == "unsupported_version");
+    Assert(otel.ParseTraceparent("00-GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG-" + span + "-01").Error == "invalid_hex");
+    Assert(otel.ParseTraceparent("bad").Error == "malformed");
+    Assert(!otel.ParseTraceparent("00-" + trace + "-" + span + "-00").Sampled);
+}
