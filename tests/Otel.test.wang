@@ -48,3 +48,53 @@ fn export_bundles_metrics_and_spans() {
     Assert(Json.Has(j, "resourceSpans"));
     Assert(otel.ExportJson("game-server", metrics, spans).Contains("\"service.name\""));
 }
+
+fn otel_http_server(addr: Channel<string>, body: Channel<string>, ready: Channel<int>) {
+    let listener = Net.TcpListen("127.0.0.1:0");
+    addr.Send(Net.LocalAddr(listener));
+    let sock: int64 = Net.TcpAccept(listener);
+    Net.SetTimeout(sock, 5000);
+    var got: string = "";
+    while (got.IndexOf("\r\n\r\n") < 0) {
+        let chunk: string = Net.TcpRecv(sock, 4096);
+        if (chunk == "") { break; }
+        got += chunk;
+    }
+    body.Send(got);
+    Net.TcpSend(sock, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+    Net.Close(sock);
+    ready.Send(1);
+    Net.Close(listener);
+}
+
+@Test
+fn otlp_http_export_uses_real_socket_and_endpoints() {
+    let a: Map<string, string> = Map.New();
+    let metrics: List<string> = List.New();
+    metrics.Push(otel.CounterJson("requests", "1", 7, a));
+    let mp: string = otel.MetricsPayload("game-server", metrics);
+    Assert(mp.StartsWith(r#"{"resourceMetrics":"#));
+    Assert(!mp.Contains("resourceSpans"));
+    let req: string = otel.BuildHttpPost("http://127.0.0.1:4318", otel.MetricsPath(), mp);
+    Assert(req.StartsWith("POST /v1/metrics HTTP/1.1\r\nHost: 127.0.0.1:4318\r\n"));
+    Assert(req.Contains("Content-Type: application/json"));
+    Assert(req.EndsWith(mp));
+    let rejected = otel.PostHttp("https://127.0.0.1:4318", otel.MetricsPath(), mp);
+    Assert(!rejected.Ok && rejected.Error.Contains("https rejected"));
+    let addr: Channel<string> = Channel.Create(1);
+    let ready: Channel<int> = Channel.Create(1);
+    let body: Channel<string> = Channel.Create(1);
+    wang func otel_http_server(addr, body, ready);
+    let endpoint = "http://" + addr.Receive();
+    let result = otel.ExportMetrics(endpoint, "game-server", metrics);
+    Assert(result.Ok && result.Status == 200 && result.Body == "ok");
+    let received: string = body.Receive();
+    Assert(received.StartsWith("POST /v1/metrics HTTP/1.1"));
+    Assert(received.Contains("\"resourceMetrics\""));
+    AssertEq(ready.Receive(), 1);
+    let spans: List<string> = List.New();
+    spans.Push(otel.SpanJson("t", "s", "op", 1, 2, 0, a));
+    let tp: string = otel.TracesPayload("game-server", spans);
+    Assert(tp.StartsWith(r#"{"resourceSpans":"#));
+    Assert(!tp.Contains("resourceMetrics"));
+}

@@ -72,3 +72,101 @@ pub fn ExportJson(service: string, metrics: List<string>, spans: List<string>) -
     let res: string = "\{\"attributes\":[\{\"key\":\"service.name\",\"value\":\{\"stringValue\":" + Q(service) + "\}\}]\}";
     return "\{\"resourceMetrics\":[\{\"resource\":" + res + ",\"scopeMetrics\":[\{\"scope\":\{\"name\":\"wang-otel\"\},\"metrics\":" + m + "\}]\}],\"resourceSpans\":[\{\"resource\":" + res + ",\"scopeSpans\":[\{\"scope\":\{\"name\":\"wang-otel\"\},\"spans\":" + s + "\}]\}]\}";
 }
+
+// ---- OTLP/HTTP JSON export (plaintext only; https is explicitly rejected) ----
+
+pub class HttpResult {
+    Ok: bool;
+    Status: int64;
+    Body: string;
+    Error: string;
+}
+
+pub fn MetricsPath() -> string { return "/v1/metrics"; }
+pub fn TracesPath() -> string { return "/v1/traces"; }
+
+fn ResourceJson(service: string) -> string {
+    return "\{\"attributes\":[\{\"key\":\"service.name\",\"value\":\{\"stringValue\":" + Q(service) + "\}\}]\}";
+}
+
+fn JoinStrings(items: List<string>) -> string {
+    var out: string = "[";
+    var i: int64 = 0;
+    while (i < items.Len()) {
+        if (i > 0) { out += ","; }
+        out += items.Get(i as int32);
+        i += 1;
+    }
+    out += "]";
+    return out;
+}
+
+pub fn MetricsPayload(service: string, metrics: List<string>) -> string {
+    return "\{\"resourceMetrics\":[\{\"resource\":" + ResourceJson(service) + ",\"scopeMetrics\":[\{\"scope\":\{\"name\":\"wang-otel\"\},\"metrics\":" + JoinStrings(metrics) + "\}]\}]\}";
+}
+
+pub fn TracesPayload(service: string, spans: List<string>) -> string {
+    return "\{\"resourceSpans\":[\{\"resource\":" + ResourceJson(service) + ",\"scopeSpans\":[\{\"scope\":\{\"name\":\"wang-otel\"\},\"spans\":" + JoinStrings(spans) + "\}]\}]\}";
+}
+
+pub fn BuildHttpPost(endpoint: string, path: string, body: string) -> string {
+    var hostport: string = endpoint;
+    if (hostport.StartsWith("http://")) {
+        hostport = hostport.Substr(7, hostport.Len() - 7);
+    }
+    let slash: int64 = hostport.IndexOf("/");
+    if (slash >= 0) {
+        hostport = hostport.Substr(0, slash as int32);
+    }
+    return "POST " + path + " HTTP/1.1\r\nHost: " + hostport + "\r\nContent-Type: application/json\r\nContent-Length: " + "{body.AsBytes().Len()}" + "\r\nConnection: close\r\n\r\n" + body;
+}
+
+pub fn PostHttp(endpoint: string, path: string, body: string) -> HttpResult {
+    if (!endpoint.StartsWith("http://")) {
+        return new HttpResult { Ok: false, Status: 0, Body: "", Error: "only http:// endpoints are supported (https rejected)" };
+    }
+    var hostport: string = endpoint.Substr(7, endpoint.Len() - 7);
+    let slash: int64 = hostport.IndexOf("/");
+    if (slash >= 0) {
+        hostport = hostport.Substr(0, slash as int32);
+    }
+    if (hostport == "") {
+        return new HttpResult { Ok: false, Status: 0, Body: "", Error: "empty endpoint host" };
+    }
+    let h: int64 = Net.TcpConnect(hostport);
+    if (h <= 0) {
+        return new HttpResult { Ok: false, Status: 0, Body: "", Error: "connect failed: " + hostport };
+    }
+    Net.SetTimeout(h, 5000);
+    let request: string = BuildHttpPost(endpoint, path, body);
+    if (Net.TcpSend(h, request) != request.AsBytes().Len()) {
+        Net.Close(h);
+        return new HttpResult { Ok: false, Status: 0, Body: "", Error: "short write" };
+    }
+    var response: string = "";
+    while (response.AsBytes().Len() < 1048576) {
+        let chunk: string = Net.TcpRecv(h, 4096);
+        if (chunk == "") { break; }
+        response += chunk;
+    }
+    Net.Close(h);
+    let sp: int64 = response.IndexOf(" ");
+    if (sp < 0 || response.Len() < sp + 4) {
+        return new HttpResult { Ok: false, Status: 0, Body: response, Error: "malformed HTTP response" };
+    }
+    let status: int64 = Json.AsI64(Json.Parse(response.Substr((sp + 1) as int32, 3)));
+    var replyBody: string = "";
+    let cut: int64 = response.IndexOf("\r\n\r\n");
+    if (cut >= 0) {
+        replyBody = response.Substr((cut + 4) as int32, response.Len() - (cut + 4) as int32);
+    }
+    return new HttpResult { Ok: status >= 200 && status < 300, Status: status, Body: replyBody, Error: "" };
+}
+
+pub fn ExportMetrics(endpoint: string, service: string, metrics: List<string>) -> HttpResult {
+    return PostHttp(endpoint, MetricsPath(), MetricsPayload(service, metrics));
+}
+
+pub fn ExportTraces(endpoint: string, service: string, spans: List<string>) -> HttpResult {
+    return PostHttp(endpoint, TracesPath(), TracesPayload(service, spans));
+}
