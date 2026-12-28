@@ -6,43 +6,43 @@ fn attributes_are_sorted_and_escaped() {
     a.Set("z", "last");
     a.Set("a", "line1\n\"q\"");
     let text: string = otel.AttributesJson(a);
-    Assert(text.StartsWith(r#"{"a":{"stringValue":"line1\n\"q\""},"z":"#));
-    Assert(text.Contains(r#""z":{"stringValue":"last"}"#));
+    Assert(text.StartsWith(r#"[{"key":"a","value":{"stringValue":"line1\n\"q\""}},{"key":"z","#));
+    Assert(text.Contains(r#""key":"z","value":{"stringValue":"last"}"#));
 }
 
 @Test
 fn counter_json_parses() {
     let a: Map<string, string> = Map.New();
     a.Set("host", "mac");
-    let j = Json.Parse(otel.CounterJson("requests", "1", 7, a));
+    let j = Json.Parse(otel.CounterJsonAt("requests", "1", 7, a, 1, 20));
     Assert(Json.Has(j, "sum"));
 }
 
 @Test
 fn gauge_and_histogram_json_parse() {
     let a: Map<string, string> = Map.New();
-    let g = Json.Parse(otel.GaugeJson("temp", "Cel", 36.5, a));
+    let g = Json.Parse(otel.GaugeJsonAt("temp", "Cel", 36.5, a, 20));
     Assert(Json.Has(g, "gauge"));
-    let h = Json.Parse(otel.HistogramJson("lat", "ms", 3, 4.5, a));
+    let h = Json.Parse(otel.HistogramJsonAt("lat", "ms", 3, 4.5, a, 1, 20));
     Assert(Json.Has(h, "histogram"));
 }
 
 @Test
 fn span_json_marks_error_status() {
     let a: Map<string, string> = Map.New();
-    let ok = Json.Parse(otel.SpanJson("t1", "s1", "load", 10, 20, 0, a));
-    Assert(Json.AsString(Json.Get(Json.Get(ok, "status"), "code")) == "STATUS_CODE_OK");
-    let err = Json.Parse(otel.SpanJson("t1", "s2", "save", 10, 20, 1, a));
-    Assert(Json.AsString(Json.Get(Json.Get(err, "status"), "code")) == "STATUS_CODE_ERROR");
+    let ok = Json.Parse(otel.SpanJson("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "load", 10, 20, 0, a));
+    Assert(Json.AsI64(Json.Get(Json.Get(ok, "status"), "code")) == 1);
+    let err = Json.Parse(otel.SpanJson("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "save", 10, 20, 1, a));
+    Assert(Json.AsI64(Json.Get(Json.Get(err, "status"), "code")) == 2);
 }
 
 @Test
 fn export_bundles_metrics_and_spans() {
     let a: Map<string, string> = Map.New();
     let metrics: List<string> = List.New();
-    metrics.Push(otel.CounterJson("c", "1", 1, a));
+    metrics.Push(otel.CounterJsonAt("c", "1", 1, a, 1, 20));
     let spans: List<string> = List.New();
-    spans.Push(otel.SpanJson("t", "s", "op", 1, 2, 0, a));
+    spans.Push(otel.SpanJson("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "op", 1, 2, 0, a));
     let j = Json.Parse(otel.ExportJson("game-server", metrics, spans));
     Assert(Json.Has(j, "resourceMetrics"));
     Assert(Json.Has(j, "resourceSpans"));
@@ -71,7 +71,7 @@ fn otel_http_server(addr: Channel<string>, body: Channel<string>, ready: Channel
 fn otlp_http_export_uses_real_socket_and_endpoints() {
     let a: Map<string, string> = Map.New();
     let metrics: List<string> = List.New();
-    metrics.Push(otel.CounterJson("requests", "1", 7, a));
+    metrics.Push(otel.CounterJsonAt("requests", "1", 7, a, 1, 20));
     let mp: string = otel.MetricsPayload("game-server", metrics);
     Assert(mp.StartsWith(r#"{"resourceMetrics":"#));
     Assert(!mp.Contains("resourceSpans"));
@@ -93,7 +93,7 @@ fn otlp_http_export_uses_real_socket_and_endpoints() {
     Assert(received.Contains("\"resourceMetrics\""));
     AssertEq(ready.Receive(), 1);
     let spans: List<string> = List.New();
-    spans.Push(otel.SpanJson("t", "s", "op", 1, 2, 0, a));
+    spans.Push(otel.SpanJson("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "op", 1, 2, 0, a));
     let tp: string = otel.TracesPayload("game-server", spans);
     Assert(tp.StartsWith(r#"{"resourceSpans":"#));
     Assert(!tp.Contains("resourceMetrics"));
@@ -118,4 +118,64 @@ fn traceparent_format_parse_and_child() {
     Assert(otel.ParseTraceparent("00-GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG-" + span + "-01").Error == "invalid_hex");
     Assert(otel.ParseTraceparent("bad").Error == "malformed");
     Assert(!otel.ParseTraceparent("00-" + trace + "-" + span + "-00").Sampled);
+}
+
+@Test
+fn OtlpWireShapeAndExactInt64() {
+    var attrs: Map<string, string> = Map.New();
+    attrs.Set("host", "mac");
+    var counter = Json.Parse(otel.CounterJsonAt("requests", "1", 9007199254740993, attrs, 1, 20));
+    var point = Json.Get(counter, "sum.dataPoints[0]");
+    AssertEq(Json.Type(Json.Get(point, "asInt")), "string");
+    AssertEq(Json.AsString(Json.Get(point, "asInt")), "9007199254740993");
+    AssertEq(Json.Type(Json.Get(point, "attributes")), "array");
+    AssertEq(Json.AsString(Json.Get(point, "attributes[0].key")), "host");
+    AssertEq(Json.AsString(Json.Get(point, "attributes[0].value.stringValue")), "mac");
+    AssertEq(Json.Type(Json.Get(point, "timeUnixNano")), "string");
+}
+
+@Test
+fn TraceparentUsesAllFlagBits() {
+    var id = "4bf92f3577b34da6a3ce929d0e0e4736";
+    var span = "00f067aa0ba902b7";
+    var parent = otel.ParseTraceparent("00-" + id + "-" + span + "-af");
+    Assert(parent.Ok && parent.Sampled && parent.Flags == 175);
+    AssertEq(otel.ChildTraceparent(parent, "b7ad6b7169203331"), "00-" + id + "-b7ad6b7169203331-af");
+}
+
+@Test
+fn ExactTimestampHistogramAndSpanShape() {
+    var attrs: Map<string, string> = Map.New();
+    var histogram = Json.Parse(otel.HistogramJsonAt("size", "By", 9007199254740993, 3.25, attrs, 9007199254740992, 9007199254740993));
+    var point = Json.Get(histogram, "histogram.dataPoints[0]");
+    AssertEq(Json.AsString(Json.Get(point, "count")), "9007199254740993");
+    AssertEq(Json.AsString(Json.Get(point, "startTimeUnixNano")), "9007199254740992");
+    AssertEq(Json.AsString(Json.Get(point, "timeUnixNano")), "9007199254740993");
+    AssertEq(Json.AsF64(Json.Get(point, "sum")), 3.25);
+    var span = Json.Parse(otel.SpanJson("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "operation", 9007199254740992, 9007199254740993, 1, attrs));
+    AssertEq(Json.AsString(Json.Get(span, "endTimeUnixNano")), "9007199254740993");
+    AssertEq(Json.AsI64(Json.Get(span, "status.code")), 2);
+    AssertEq(Json.Type(Json.Get(span, "attributes")), "array");
+}
+
+@Test
+fn RejectsInvalidTelemetryBeforeNetwork() {
+    var attrs: Map<string, string> = Map.New();
+    AssertEq(otel.CounterJsonAt("c", "1", -1, attrs, 1, 2), "");
+    AssertEq(otel.CounterJsonAt("c", "1", 1, attrs, 3, 2), "");
+    AssertEq(otel.GaugeJsonAt("g", "1", 1.0, attrs, 0), "");
+    AssertEq(otel.HistogramJsonAt("h", "1", -1, 0.0, attrs, 1, 2), "");
+    AssertEq(otel.SpanJson("bad", "bad", "op", 1, 2, 0, attrs), "");
+    attrs.Set("", "secret");
+    AssertEq(otel.AttributesJson(attrs), "");
+    AssertEq(otel.CounterJsonAt("c", "1", 1, attrs, 1, 2), "");
+    var items: List<string> = List.New();
+    items.Push(r#"{broken}"#);
+    AssertEq(otel.MetricsPayload("svc", items), "");
+    var invalid = otel.ExportMetrics("not-an-endpoint", "svc", items);
+    Assert(!invalid.Ok && invalid.Status == 0 && invalid.Error == "invalid metrics payload");
+    items.Set(0, "[]");
+    AssertEq(otel.TracesPayload("svc", items), "");
+    items.Set(0, "");
+    AssertEq(otel.ExportJson("svc", items, List.New()), "");
 }

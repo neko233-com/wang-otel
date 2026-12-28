@@ -1,4 +1,6 @@
-// wang-otel — Minimal OpenTelemetry-style metrics/spans and OTLP-ish JSON serializer (no network export).
+// OpenTelemetry JSON metrics, spans and trace context.
+import os;
+import jsonwire;
 
 fn Q(s: string) -> string { return Json.Stringify(Json.FromString(s)); }
 
@@ -20,56 +22,103 @@ fn SortedKeys(m: Map<string, string>) -> List<string> {
     return keys;
 }
 
+// Encode OTLP KeyValue messages in deterministic insertion-independent order.
+// @api Build sorted bounded OTLP KeyValue attribute array. | 构建有界、确定排序的 OTLP 键值属性数组。
 pub fn AttributesJson(attrs: Map<string, string>) -> string {
-    let keys = SortedKeys(attrs);
-    var out: string = "\{";
-    var i: int64 = 0;
-    while (i < keys.Len()) {
+    if (attrs.Len() > 128) { return ""; }
+    var keys = SortedKeys(attrs);
+    var out = "[";
+    for i in 0..keys.Len() {
         if (i > 0) { out += ","; }
-        let k: string = keys.Get(i as int32);
-        out += Q(k) + ":\{\"stringValue\":" + Q(attrs.Get(k)) + "\}";
-        i += 1;
+        var key = keys.Get(i);
+        if (key.Len() == 0 || key.AsBytes().Len() > 256 || attrs.Get(key).AsBytes().Len() > 4096) { return ""; }
+        out += "\{\"key\":" + Q(key) + ",\"value\":\{\"stringValue\":" + Q(attrs.Get(key)) + "\}\}";
     }
-    out += "\}";
-    return out;
+    return out + "]";
 }
 
+// Protobuf JSON uses decimal strings for signed/unsigned 64-bit fields.
+fn IntegerJson(value: int64) -> string { return Q(ToString(value)); }
+
+fn FloatJson(value: float64) -> string {
+    if (value != value) { return Q("NaN"); }
+    if (value > 1.7976931348623157e308) { return Q("Infinity"); }
+    if (value < -1.7976931348623157e308) { return Q("-Infinity"); }
+    return "{value}";
+}
+
+fn TimeValid(start: int64, time: int64) -> bool { return start >= 0 && time > 0 && start <= time; }
+
+fn TimestampJson(start: int64, time: int64) -> string {
+    var stamp = "\"timeUnixNano\":" + IntegerJson(time);
+    if (start > 0) { stamp = "\"startTimeUnixNano\":" + IntegerJson(start) + "," + stamp; }
+    return stamp;
+}
+
+fn WallTimeNano() -> int64 {
+    var millis = os.now_ms();
+    if (millis <= 0 || millis > 9223372036854) { return 0; }
+    return millis * 1000000;
+}
+
+// @api Build cumulative monotonic counter at explicit nanoseconds. | 按显式纳秒时间构建累积单调计数器。
+pub fn CounterJsonAt(name: string, unit: string, value: int64, attrs: Map<string, string>, start: int64, time: int64) -> string {
+    if (name == "" || value < 0 || !TimeValid(start, time)) { return ""; }
+    var encoded = AttributesJson(attrs);
+    if (encoded == "") { return ""; }
+    return "\{\"name\":" + Q(name) + ",\"unit\":" + Q(unit) + ",\"sum\":\{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[\{" + TimestampJson(start, time) + ",\"asInt\":" + IntegerJson(value) + ",\"attributes\":" + encoded + "\}]\}\}";
+}
+
+// @api Build counter at host wall clock time. | 按宿主实时时钟构建计数器。
 pub fn CounterJson(name: string, unit: string, value: int64, attrs: Map<string, string>) -> string {
-    return "\{\"name\":" + Q(name) + ",\"unit\":" + Q(unit) + ",\"sum\":\{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[\{\"asInt\":" + "{value}" + ",\"attributes\":" + AttributesJson(attrs) + "\}]\}\}";
+    return CounterJsonAt(name, unit, value, attrs, 0, WallTimeNano());
 }
 
+// @api Build gauge with explicit nanosecond timestamp. | 按显式纳秒时间构建仪表数据。
+pub fn GaugeJsonAt(name: string, unit: string, value: float64, attrs: Map<string, string>, time: int64) -> string {
+    if (name == "" || !TimeValid(0, time)) { return ""; }
+    var encoded = AttributesJson(attrs);
+    if (encoded == "") { return ""; }
+    return "\{\"name\":" + Q(name) + ",\"unit\":" + Q(unit) + ",\"gauge\":\{\"dataPoints\":[\{" + TimestampJson(0, time) + ",\"asDouble\":" + FloatJson(value) + ",\"attributes\":" + encoded + "\}]\}\}";
+}
+
+// @api Build gauge at host wall clock time. | 按宿主实时时钟构建仪表数据。
 pub fn GaugeJson(name: string, unit: string, value: float64, attrs: Map<string, string>) -> string {
-    return "\{\"name\":" + Q(name) + ",\"unit\":" + Q(unit) + ",\"gauge\":\{\"dataPoints\":[\{\"asDouble\":" + "{value}" + ",\"attributes\":" + AttributesJson(attrs) + "\}]\}\}";
+    return GaugeJsonAt(name, unit, value, attrs, WallTimeNano());
 }
 
+// Count/sum-only cumulative histogram. No fabricated bucket distribution.
+// @api Build count/sum-only cumulative histogram at explicit timestamps. | 按显式时间构建仅计数和总和的累积直方图。
+pub fn HistogramJsonAt(name: string, unit: string, count: int64, sum: float64, attrs: Map<string, string>, start: int64, time: int64) -> string {
+    if (name == "" || count < 0 || !TimeValid(start, time)) { return ""; }
+    var encoded = AttributesJson(attrs);
+    if (encoded == "") { return ""; }
+    return "\{\"name\":" + Q(name) + ",\"unit\":" + Q(unit) + ",\"histogram\":\{\"aggregationTemporality\":2,\"dataPoints\":[\{" + TimestampJson(start, time) + ",\"count\":" + IntegerJson(count) + ",\"sum\":" + FloatJson(sum) + ",\"attributes\":" + encoded + "\}]\}\}";
+}
+
+// @api Build count/sum-only histogram at host wall clock time. | 按宿主实时时钟构建仅计数和总和的直方图。
 pub fn HistogramJson(name: string, unit: string, count: int64, sum: float64, attrs: Map<string, string>) -> string {
-    return "\{\"name\":" + Q(name) + ",\"unit\":" + Q(unit) + ",\"histogram\":\{\"aggregationTemporality\":2,\"dataPoints\":[\{\"count\":" + "{count}" + ",\"sum\":" + "{sum}" + ",\"attributes\":" + AttributesJson(attrs) + "\}]\}\}";
+    return HistogramJsonAt(name, unit, count, sum, attrs, 0, WallTimeNano());
 }
 
+// @api Build a validated span; status zero means success. | 构建已校验的 Span；业务状态零表示成功。
 pub fn SpanJson(trace_id: string, span_id: string, name: string, start_ns: int64, end_ns: int64, status_code: int64, attrs: Map<string, string>) -> string {
-    var status: string = "STATUS_CODE_OK";
-    if (status_code != 0) { status = "STATUS_CODE_ERROR"; }
-    return "\{\"traceId\":" + Q(trace_id) + ",\"spanId\":" + Q(span_id) + ",\"name\":" + Q(name) + ",\"kind\":1,\"startTimeUnixNano\":" + "{start_ns}" + ",\"endTimeUnixNano\":" + "{end_ns}" + ",\"attributes\":" + AttributesJson(attrs) + ",\"status\":\{\"code\":" + Q(status) + "\}\}";
+    if (!ValidTraceId(trace_id) || !ValidSpanId(span_id) || name == "" || start_ns <= 0 || end_ns < start_ns) { return ""; }
+    // Application status 0 means success; every nonzero status means error.
+    // OTLP JSON encodes protobuf enums as integers, not names.
+    var encoded = AttributesJson(attrs);
+    if (encoded == "") { return ""; }
+    var status: int64 = 1;
+    if (status_code != 0) { status = 2; }
+    return "\{\"traceId\":" + Q(trace_id) + ",\"spanId\":" + Q(span_id) + ",\"name\":" + Q(name) + ",\"kind\":1,\"startTimeUnixNano\":" + IntegerJson(start_ns) + ",\"endTimeUnixNano\":" + IntegerJson(end_ns) + ",\"attributes\":" + encoded + ",\"status\":\{\"code\":" + ToString(status) + "\}\}";
 }
 
+// @api Build offline combined resource metric and span envelope. | 构建离线组合资源指标和链路封装。
 pub fn ExportJson(service: string, metrics: List<string>, spans: List<string>) -> string {
-    var m: string = "[";
-    var i: int64 = 0;
-    while (i < metrics.Len()) {
-        if (i > 0) { m += ","; }
-        m += metrics.Get(i as int32);
-        i += 1;
-    }
-    m += "]";
-    var s: string = "[";
-    i = 0;
-    while (i < spans.Len()) {
-        if (i > 0) { s += ","; }
-        s += spans.Get(i as int32);
-        i += 1;
-    }
-    s += "]";
-    let res: string = "\{\"attributes\":[\{\"key\":\"service.name\",\"value\":\{\"stringValue\":" + Q(service) + "\}\}]\}";
+    var m = JoinStrings(metrics);
+    var s = JoinStrings(spans);
+    if (service == "" || service.AsBytes().Len() > 256 || m == "" || s == "") { return ""; }
+    var res: string = "\{\"attributes\":[\{\"key\":\"service.name\",\"value\":\{\"stringValue\":" + Q(service) + "\}\}]\}";
     return "\{\"resourceMetrics\":[\{\"resource\":" + res + ",\"scopeMetrics\":[\{\"scope\":\{\"name\":\"wang-otel\"\},\"metrics\":" + m + "\}]\}],\"resourceSpans\":[\{\"resource\":" + res + ",\"scopeSpans\":[\{\"scope\":\{\"name\":\"wang-otel\"\},\"spans\":" + s + "\}]\}]\}";
 }
 
@@ -82,7 +131,9 @@ pub class HttpResult {
     Error: string;
 }
 
+// @api Return the OTLP metrics endpoint path. | 返回 OTLP 指标接口路径。
 pub fn MetricsPath() -> string { return "/v1/metrics"; }
+// @api Return the OTLP tracing endpoint path. | 返回 OTLP 链路接口路径。
 pub fn TracesPath() -> string { return "/v1/traces"; }
 
 fn ResourceJson(service: string) -> string {
@@ -90,25 +141,37 @@ fn ResourceJson(service: string) -> string {
 }
 
 fn JoinStrings(items: List<string>) -> string {
-    var out: string = "[";
-    var i: int64 = 0;
-    while (i < items.Len()) {
+    if (items.Len() > 1024) { return ""; }
+    var out = "[";
+    var total: int64 = 2;
+    for i in 0..items.Len() {
+        var item = items.Get(i);
+        var data = item.AsBytes();
+        total += data.Len() + 1;
+        if (total > 1048576) { return ""; }
+        var scan = jsonwire.scan_window(data, 0, data.Len(), 1048576, 32, 4096);
+        if (!scan.ok || scan.tokens.Len() == 0 || scan.tokens.Get(0).kind != "object_start") { return ""; }
         if (i > 0) { out += ","; }
-        out += items.Get(i as int32);
-        i += 1;
+        out += item;
     }
-    out += "]";
-    return out;
+    return out + "]";
 }
 
+// @api Build resource-scoped metrics export envelope. | 构建按资源分组的指标导出封装。
 pub fn MetricsPayload(service: string, metrics: List<string>) -> string {
-    return "\{\"resourceMetrics\":[\{\"resource\":" + ResourceJson(service) + ",\"scopeMetrics\":[\{\"scope\":\{\"name\":\"wang-otel\"\},\"metrics\":" + JoinStrings(metrics) + "\}]\}]\}";
+    var items = JoinStrings(metrics);
+    if (service == "" || service.AsBytes().Len() > 256 || items == "") { return ""; }
+    return "\{\"resourceMetrics\":[\{\"resource\":" + ResourceJson(service) + ",\"scopeMetrics\":[\{\"scope\":\{\"name\":\"wang-otel\"\},\"metrics\":" + items + "\}]\}]\}";
 }
 
+// @api Build resource-scoped traces export envelope. | 构建按资源分组的链路导出封装。
 pub fn TracesPayload(service: string, spans: List<string>) -> string {
-    return "\{\"resourceSpans\":[\{\"resource\":" + ResourceJson(service) + ",\"scopeSpans\":[\{\"scope\":\{\"name\":\"wang-otel\"\},\"spans\":" + JoinStrings(spans) + "\}]\}]\}";
+    var items = JoinStrings(spans);
+    if (service == "" || service.AsBytes().Len() > 256 || items == "") { return ""; }
+    return "\{\"resourceSpans\":[\{\"resource\":" + ResourceJson(service) + ",\"scopeSpans\":[\{\"scope\":\{\"name\":\"wang-otel\"\},\"spans\":" + items + "\}]\}]\}";
 }
 
+// @api Render plaintext HTTP request for a trusted endpoint. | 为可信端点生成明文 HTTP 请求。
 pub fn BuildHttpPost(endpoint: string, path: string, body: string) -> string {
     var hostport: string = endpoint;
     if (hostport.StartsWith("http://")) {
@@ -121,6 +184,7 @@ pub fn BuildHttpPost(endpoint: string, path: string, body: string) -> string {
     return "POST " + path + " HTTP/1.1\r\nHost: " + hostport + "\r\nContent-Type: application/json\r\nContent-Length: " + "{body.AsBytes().Len()}" + "\r\nConnection: close\r\n\r\n" + body;
 }
 
+// @api Send HTTP request with the existing plaintext transport. | 通过现有明文传输发送 HTTP 请求。
 pub fn PostHttp(endpoint: string, path: string, body: string) -> HttpResult {
     if (!endpoint.StartsWith("http://")) {
         return new HttpResult { Ok: false, Status: 0, Body: "", Error: "only http:// endpoints are supported (https rejected)" };
@@ -163,12 +227,18 @@ pub fn PostHttp(endpoint: string, path: string, body: string) -> HttpResult {
     return new HttpResult { Ok: status >= 200 && status < 300, Status: status, Body: replyBody, Error: "" };
 }
 
+// @api Validate payload and send to metrics endpoint. | 校验载荷并发送到指标端点。
 pub fn ExportMetrics(endpoint: string, service: string, metrics: List<string>) -> HttpResult {
-    return PostHttp(endpoint, MetricsPath(), MetricsPayload(service, metrics));
+    var payload = MetricsPayload(service, metrics);
+    if (payload == "") { return new HttpResult { Ok: false, Status: 0, Body: "", Error: "invalid metrics payload" }; }
+    return PostHttp(endpoint, MetricsPath(), payload);
 }
 
+// @api Validate payload and send to traces endpoint. | 校验载荷并发送到链路端点。
 pub fn ExportTraces(endpoint: string, service: string, spans: List<string>) -> HttpResult {
-    return PostHttp(endpoint, TracesPath(), TracesPayload(service, spans));
+    var payload = TracesPayload(service, spans);
+    if (payload == "") { return new HttpResult { Ok: false, Status: 0, Body: "", Error: "invalid traces payload" }; }
+    return PostHttp(endpoint, TracesPath(), payload);
 }
 
 // ---- W3C Trace Context (traceparent) ----
@@ -204,20 +274,24 @@ fn AllZero(text: string) -> bool {
 }
 
 
+// @api Check nonzero 32-digit lowercase hexadecimal trace identifier. | 检查非零三十二位小写十六进制链路 ID。
 pub fn ValidTraceId(trace_id: string) -> bool {
     return trace_id.Len() == 32 && IsLowerHexBytes(trace_id) && !AllZero(trace_id);
 }
 
+// @api Check nonzero 16-digit lowercase hexadecimal span identifier. | 检查非零十六位小写十六进制 Span ID。
 pub fn ValidSpanId(span_id: string) -> bool {
     return span_id.Len() == 16 && IsLowerHexBytes(span_id) && !AllZero(span_id);
 }
 
+// @api Format version 00 traceparent with sampling boolean. | 按采样布尔值生成版本 00 traceparent。
 pub fn FormatTraceparent(trace_id: string, span_id: string, sampled: bool) -> string {
     if (!ValidTraceId(trace_id) || !ValidSpanId(span_id)) { return ""; }
     if (sampled) { return "00-" + trace_id + "-" + span_id + "-01"; }
     return "00-" + trace_id + "-" + span_id + "-00";
 }
 
+// @api Parse version 00 and all eight flags. | 解析版本 00 及完整八位标志。
 pub fn ParseTraceparent(header: string) -> TraceContext {
     let parts = header.Trim().Split("-");
     if (parts.Len() != 4) {
@@ -238,9 +312,8 @@ pub fn ParseTraceparent(header: string) -> TraceContext {
     if (AllZero(trace_id) || AllZero(span_id)) {
         return new TraceContext { Ok: false, TraceId: "", SpanId: "", Flags: 0, Sampled: false, Error: "zero_id" };
     }
-    var flags: int64 = 0;
-    if (flag_text.Substr(0, 1) == "1") { flags += 16; }
-    if (flag_text.Substr(1, 1) == "1") { flags += 1; }
+    var digits = "0123456789abcdef";
+    var flags: int64 = (digits.IndexOf(flag_text.Substr(0, 1)) as int64) * 16 + (digits.IndexOf(flag_text.Substr(1, 1)) as int64);
     return new TraceContext {
         Ok: true, TraceId: trace_id, SpanId: span_id, Flags: flags,
         Sampled: (flags % 2) == 1, Error: ""
@@ -248,7 +321,9 @@ pub fn ParseTraceparent(header: string) -> TraceContext {
 }
 
 // Builds a child traceparent with a new span id under the same trace id.
+// @api Build child identifier while preserving flag byte. | 构建子标识并保留标志字节。
 pub fn ChildTraceparent(parent: TraceContext, child_span_id: string) -> string {
-    if (!parent.Ok) { return ""; }
-    return FormatTraceparent(parent.TraceId, child_span_id, parent.Sampled);
+    if (!parent.Ok || !ValidTraceId(parent.TraceId) || !ValidSpanId(child_span_id) || parent.Flags < 0 || parent.Flags > 255) { return ""; }
+    var digits = "0123456789abcdef";
+    return "00-" + parent.TraceId + "-" + child_span_id + "-" + digits.Substr((parent.Flags / 16) as int32, 1) + digits.Substr((parent.Flags % 16) as int32, 1);
 }
