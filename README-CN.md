@@ -22,3 +22,6 @@ wang run tools/GenerateApi.wang
 ```
 
 Wang 1.0.9 macOS arm64 实测 VM 11 项、Native 11 项全过，包含真实回环导出。双语 HTML 从源代码注释及 22 个公开函数签名自动生成，重复生成结果一致。
+
+
+2026-12-29：旧声明迁移到 `const`；当前 Mac arm64 编译器严格 VM/native 各 11/11。

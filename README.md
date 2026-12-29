@@ -22,3 +22,8 @@ wang run tools/GenerateApi.wang
 ```
 
 Wang 1.0.9 macOS arm64: 11 VM and 11 native tests including real loopback export; the generated HTML contains all 22 public function signatures from source metadata and regenerates deterministically.
+
+
+2026-12-29: canonical Wang `const` declaration migration. Current Mac arm64
+compiler passed strict VM/native targeted suites 11/11 each. This receipt
+does not add production transport, TLS or cross-platform guarantees.
