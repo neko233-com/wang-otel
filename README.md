@@ -27,3 +27,5 @@ Wang 1.0.9 macOS arm64: 11 VM and 11 native tests including real loopback export
 2026-12-29: canonical Wang `const` declaration migration. Current Mac arm64
 compiler passed strict VM/native targeted suites 11/11 each. This receipt
 does not add production transport, TLS or cross-platform guarantees.
+
+Canonical source uses `Otel` code-visible dependency/import alias, exact `src/Lib.wang` entry and unchanged Git distribution identity. Actual CWANG=0 Mac strict retirement19f2689: ownership clean and 11/11 existing synthetic VM tests. No new live endpoint/native/platform/production claim.

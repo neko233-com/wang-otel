@@ -1,6 +1,6 @@
 // OpenTelemetry JSON metrics, spans and trace context.
-import os;
-import jsonwire;
+import OperatingSystem;
+import JsonWire;
 
 fn Q(s: string) -> string { return Json.Stringify(Json.FromString(s)); }
 
@@ -56,7 +56,7 @@ fn TimestampJson(start: int64, time: int64) -> string {
 }
 
 fn WallTimeNano() -> int64 {
-    var millis = os.now_ms();
+    var millis = OperatingSystem.now_ms();
     if (millis <= 0 || millis > 9223372036854) { return 0; }
     return millis * 1000000;
 }
@@ -149,7 +149,7 @@ fn JoinStrings(items: List<string>) -> string {
         var data = item.AsBytes();
         total += data.Len() + 1;
         if (total > 1048576) { return ""; }
-        var scan = jsonwire.scan_window(data, 0, data.Len(), 1048576, 32, 4096);
+        var scan = JsonWire.scan_window(data, 0, data.Len(), 1048576, 32, 4096);
         if (!scan.ok || scan.tokens.Len() == 0 || scan.tokens.Get(0).kind != "object_start") { return ""; }
         if (i > 0) { out += ","; }
         out += item;

@@ -1,8 +1,0 @@
-import "../src/lib.wang" as otel;
-
-fn main() {
-    const a: Map<string, string> = Map.New();
-    a.Set("svc", "demo");
-    Io.Println(otel.CounterJsonAt("hits", "1", 3, a, 1, 5));
-    Io.Println(otel.SpanJson("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "work", 1, 5, 0, a));
-}

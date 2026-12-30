@@ -25,3 +25,5 @@ Wang 1.0.9 macOS arm64 实测 VM 11 项、Native 11 项全过，包含真实回�
 
 
 2026-12-29：旧声明迁移到 `const`；当前 Mac arm64 编译器严格 VM/native 各 11/11。
+
+Canonical source uses `Otel` code-visible dependency/import alias, exact `src/Lib.wang` entry and unchanged Git distribution identity. Actual CWANG=0 Mac strict retirement19f2689: ownership clean and 11/11 existing synthetic VM tests. No new live endpoint/native/platform/production claim.
